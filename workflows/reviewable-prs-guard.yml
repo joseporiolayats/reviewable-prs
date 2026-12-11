@@ -1,0 +1,35 @@
+# Copy to .github/workflows/ and vendor scripts/rp.mjs as .github/reviewable-prs/rp.mjs.
+# Enforces the skill's rules on every PR, whoever (or whatever) opened it:
+# one workspace package, logic-line budget (generated files, lockfiles, snapshots ignored), size/package labels.
+name: reviewable-prs-guard
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: write   # only for labels; fork PRs get a read-only token and the label step is skipped
+
+concurrency:
+  group: rp-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # the merge-base diff needs full history
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check slice rules
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # a human can bypass with the "rp:override" label (e.g. a mechanical rename)
+          RP_OVERRIDE: ${{ contains(github.event.pull_request.labels.*.name, 'rp:override') }}
+        run: node .github/reviewable-prs/rp.mjs guard --base "$BASE_SHA" --head "$HEAD_SHA" --label

@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "base": "main",
+  "source": "feature/big-change",
+  "budget": { "maxLogicLines": 400, "maxFiles": 25 },
+  "slices": [
+    {
+      "id": "s1",
+      "sentence": "core: export parseDuration so consumers stop re-implementing it",
+      "package": "@acme/core",
+      "concern": "behavior",
+      "paths": ["packages/core/**"],
+      "allowRoot": ["pnpm-lock.yaml"],
+      "out": ["packages/core/src/legacy/**"],
+      "verify": "pnpm --filter @acme/core test && pnpm --filter ...@acme/core typecheck",
+      "dependsOn": [],
+      "dependsBecause": ""
+    },
+    {
+      "id": "s2",
+      "sentence": "app: use parseDuration from core in the retry policy",
+      "package": "@acme/app",
+      "concern": "behavior",
+      "paths": ["packages/app/**"],
+      "allowRoot": [],
+      "out": [],
+      "verify": "pnpm --filter @acme/app test",
+      "dependsOn": ["s1"],
+      "dependsBecause": "app imports parseDuration, which only exists in the unmerged s1; typecheck fails on the base"
+    }
+  ]
+}
