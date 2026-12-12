@@ -1,10 +1,13 @@
 # Copy to .github/workflows/ and vendor scripts/rp.mjs as .github/reviewable-prs/rp.mjs.
 # Enforces the skill's rules on every PR, whoever (or whatever) opened it:
 # one workspace package, logic-line budget (generated files, lockfiles, snapshots ignored), size/package labels.
+# Also runs on merge_group so a GitHub merge queue re-checks the queued commit.
+# The queue retests; it does not regenerate lockfiles. Land slices in `rp order`.
 name: reviewable-prs-guard
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
+  merge_group:
 
 permissions:
   contents: read
@@ -28,8 +31,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           # a human can bypass with the "rp:override" label (e.g. a mechanical rename)
-          RP_OVERRIDE: ${{ contains(github.event.pull_request.labels.*.name, 'rp:override') }}
-        run: node .github/reviewable-prs/rp.mjs guard --base "$BASE_SHA" --head "$HEAD_SHA" --label
+          RP_OVERRIDE: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'rp:override') }}
+        run: node .github/reviewable-prs/rp.mjs guard --base "$BASE_SHA" --head "$HEAD_SHA" --label --comment

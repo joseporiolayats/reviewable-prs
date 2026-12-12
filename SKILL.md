@@ -29,7 +29,7 @@ The judgment is yours (what is one concern, what is the sentence). The bookkeepi
 
 A slice is one pull request. It is the right size when all of these hold:
 
-- It lives in **one package**. A package is one workspace member (the project manifest the workspace includes: `pyproject.toml`, `package.json`, `Cargo.toml`, `go.mod`, or the repo's equivalent). If the repo is not a workspace, the repo is the one package, and you still slice by concern. `rp packages` lists the members and their dependency edges.
+- It lives in **one package**. A package is one workspace member (the project manifest the workspace includes: `pyproject.toml`, `package.json`, `Cargo.toml`, `go.mod`, or the repo's equivalent). If the repo is not a workspace, the repo is the one package, and you still slice by concern. `rp packages` lists the members and their dependency edges. It reads npm and pnpm workspaces, Cargo workspace members (path dependencies, including one written across several lines), `go.work` modules or two or more `go.mod` files, and a uv workspace's `members`. A repository with a single root `go.mod` or `pyproject.toml` and no workspace members is still one package.
 - It does **one concern**. A concern is one behavior change, or one behavior-preserving refactor that a later behavior needs. Tests and docs travel with the behavior they exist for. A refactor and a feature are two slices.
 - A human can review it in one sitting. The budget is **400 logic lines**: added plus deleted lines in files that are not tests, docs, lockfiles, generated files or snapshots. Tests and docs are reported next to it and do not count toward the cap, but a slice whose tests dwarf its logic (over about 3 times) is probably two concerns. Split past the budget, past a second package, or past a second concern, whichever comes first. Do not split a change that already meets the rules above. `rp done` measures this; do not eyeball it.
 - Every changed line is required for that sentence. No drive-by format, rename, comment sweep, or "while I'm here."
@@ -53,7 +53,7 @@ Finish the slice. Do not start the next slice on that branch. Cut the next branc
 
 Do not stack to keep working while review is pending, to order independent work, or because the slices are about the same feature.
 
-If a shared package must change before a consumer can, the shared package is its own slice from the same base. A consumer that imports the new API fails its checks on the base, so it is the one legitimate stack (`dependsOn` the shared slice), or it waits for the shared slice to merge. Consumers that do not need the new API are independent slices.
+If a shared package must change before a consumer can, the shared package is its own slice from the same base. A consumer that imports the new API fails its checks on the base, so it is the one legitimate stack (`dependsOn` the shared slice), or it waits for the shared slice to merge. Once that parent is merged, `rp start` cuts the child from the updated base rather than from the merged branch. Consumers that do not need the new API are independent slices.
 
 ## Before editing
 
@@ -92,7 +92,7 @@ Stop. Wait for approval. Approval lets you create local branches and commits. Pu
 2. State the smallest complete change that makes the slice's sentence true. Prefer the obvious local edit. Do not add an abstraction for one caller. Do not build for a later slice inside this one.
 3. Edit only the owned paths.
 4. Commit on this branch only.
-5. `rp done <id> --out-of-scope "<thing you noticed but did not fix>"` checks that the tree is clean, every changed file is owned, the logic lines fit the budget, runs the verify command, and records the result as the handoff. It exits non-zero and marks the slice `blocked` with the reasons. Fix the reasons and run it again. Re-read the diff against the base and revert any hunk that does not serve the sentence before you run it.
+5. `rp done <id> --out-of-scope "<thing you noticed but did not fix>"` checks that the tree is clean, every changed file is owned, the logic lines fit the budget, runs the verify command, and records the result as the handoff. It exits non-zero and marks the slice `blocked` with the reasons. Fix the reasons and run it again. A later `rp done` that omits `--out-of-scope` keeps the notes already recorded. Re-read the diff against the base and revert any hunk that does not serve the sentence before you run it. A pure rename is not charged as a full delete plus a full add.
 
 Then take the next approved slice. Do not implement ahead of the slice you are on.
 
@@ -103,23 +103,24 @@ Slices cut from one base do not depend on each other, so a coordinator can run t
 Coordinator:
 
 1. `rp check` passes. `rp ready` lists the slices that can start.
-2. Start one worker per ready slice. Give each worker only: the slice id, the path of `rp.mjs`, and the rule "edit only your owned paths, never touch the plan or another slice's state". Each worker runs `rp start <id>`, implements, then `rp done <id>` in its own worktree.
-3. Workers write only `state/<id>.json` for their slice, so there are no write races. They never push.
+2. Start one worker per ready slice. Give each worker only: the slice id, a distinct `--owner` name (or `RP_OWNER`) for that worker, the path of `rp.mjs`, and the rule "edit only your owned paths, never touch the plan or another slice's state or claim". Each worker runs `rp start <id> --owner <name>`, which takes an exclusive claim, implements, then `rp done <id> --owner <name>` in its own worktree. A second worker that starts the same slice gets a non-zero exit and does not get a second worktree. Renew a long edit with `rp heartbeat <id> --owner <name>` (the claim expires after 15 minutes without one).
+3. Workers write only `state/<id>.json` and `claims/<id>.json` for their slice, so there are no write races. They never push.
 4. When every worker has returned, run `rp status`, `rp conflicts` and, for a split, `rp verify-lossless --source <branch>`. A real conflict means two slices own one file: fix the plan, not the code.
-5. A `blocked` slice goes back to its worker once. A second block goes to the user with `rp status --json`.
+5. A `blocked` slice goes back to its worker once. A second block goes to the user with `rp status --json` and `rp handoff <id>`.
+6. If a worker exits without `rp done`, run `rp recover --owner <name>`. That releases its claim. A slice with commits becomes `abandoned`; a slice with none returns to `planned`, and `rp ready` lists it again. `rp handoff <id>` prints the contract, the worktree, the problems, the review comments, and the next command. `rp recover` with no `--owner` releases only expired claims. `rp recover --ttl 0` releases every claim, and only when you know no worker is still editing.
 
-Limit workers to what the machine and the repo's tests can carry (3 or 4 is usual). If the harness has no subagents, run the same loop yourself, one slice at a time, using `rp start` and `rp done` so the state is still recorded.
+Limit workers to what the machine and the repo's tests can carry (3 or 4 is usual). If the harness has no subagents, run the same loop yourself, one slice at a time, using `rp start` and `rp done` so the state is still recorded. The claim still matters: a later agent in the same clone must not start a slice you are editing.
 
 ## Shared files
 
 - **Lockfiles and generated files**: never merge them by hand. Each slice commits the regenerated file its manifest change requires. `rp conflicts` reports lockfile-only conflicts as `REGENERATE`: after the first slice lands, regenerate in the next one (`pnpm install --lockfile-only`, `cargo update -w`, and so on) and amend.
 - **Root configs and registries**: one slice owns each such file (`allowRoot`). Two slices that both need it means the second one waits for the first to merge.
-- **Upstream moved**: slices are cut from the base, so catching up is a rebase onto the new base, not a stack restack. `rp conflicts` shows which slices are stale. Use `git rebase origin/<base>` per worktree, then run `rp done <id>` again.
-- **Review feedback**: change only the slice the comment is on, in its worktree, then run `rp done <id>` again. Do not touch a sibling to match.
+- **Upstream moved**: slices are cut from the base, so catching up is a rebase onto the new base, not a stack restack. `rp sync` prints which published slices are behind. `rp rebase <id>` rebases that worktree onto the base, or onto its unmerged parent. A conflict stops in the worktree and marks the slice `blocked`. If every conflicted file is a lockfile it prints `REGENERATE`: rebuild the lockfile, `git rebase --continue`, then `rp done <id>`. Do not merge a lockfile by hand.
+- **Review feedback**: `rp feedback` reads each published slice's review decision and line comments. `CHANGES_REQUESTED`, or any line comment, marks a published or verified slice `changes-requested`. A comment on a file the slice does not own is printed `OUTSIDE`. `rp handoff <id>` is the prompt for the worker that picks it up: `rp start <id> --owner <name>`, edit only that slice, `rp done <id>`, and `rp publish <id> --execute` only when the user asks to update the pull request. Do not touch a sibling to match. Without GitHub, `rp feedback --fixture <file>` applies the same rules to `{"slices":{"s1":{"decision":"CHANGES_REQUESTED","comments":[{"path":"...","body":"..."}]}}}`.
 
 ## Pull request
 
-Publishing is a separate step the user must ask for. `rp publish` is a dry run that prints the exact `git push` and `gh pr create` commands. `rp publish --execute` runs them, and each pull request is a **draft** against the base (against the parent branch only when the slice stacks).
+Publishing is a separate step the user must ask for. `rp publish` is a dry run that prints the exact `git push` and `gh pr create` or `gh pr edit` commands. `rp publish --execute` runs them. Parents are pushed before children. A slice that already has a pull request is updated; a second one is not opened. Each new pull request is a **draft** against the base (against the parent branch only when the slice stacks). After `--execute`, every still-open slice's body is rewritten so the sibling table has the new links and states. `rp refresh` prints those edits; `rp refresh --execute` writes them when a later `rp sync` changed the state. `rp reviewers <id>` prints the CODEOWNERS for the slice's files, last matching rule per file. `publish` passes those owners to `--reviewer` unless you passed `--reviewer` yourself or `--no-reviewers`.
 
 Title: the slice's sentence, in the repo's title convention.
 
@@ -129,18 +130,20 @@ Title: the slice's sentence, in the repo's title convention.
 - A review guide: logic, test and docs line counts, the files to read first, and the generated files to skip.
 - The verify command, its exit code and the commit it ran on.
 - Left out on purpose (the list from `rp done`).
-- A table of the sibling slices with their PR links, so a reviewer can see the whole change and review in any order.
+- A table of the sibling slices with their PR links and state, so a reviewer can see the whole change and review in any order.
 - `Depends on #<n>` only when this slice stacks.
 - A short reviewer checklist.
 
 Labels: `reviewable-slice`, `pkg:<name>`, and a `size/*` bucket. Do not mark the draft ready unless the user asks.
 
-To enforce the same rules on every PR, copy `workflows/reviewable-prs-guard.yml` to `.github/workflows/` and `scripts/rp.mjs` to `.github/reviewable-prs/rp.mjs`. It fails a PR that touches more than one package or goes over the hard limit, labels it, and writes a summary. The `rp:override` label bypasses it for a mechanical change.
+To enforce the same rules on every PR, copy `workflows/reviewable-prs-guard.yml` to `.github/workflows/` and `scripts/rp.mjs` to `.github/reviewable-prs/rp.mjs`. It fails a PR that touches more than one package or goes over the hard limit, labels it, writes a summary, and posts one sticky comment (it updates the comment in place) so the budget warning is on the pull request. The `rp:override` label bypasses the failure for a mechanical change. The same check runs on `merge_group` when the repository uses GitHub's merge queue.
 
 ## After merges
 
-`rp sync` refreshes each published slice from GitHub (merged, closed, draft, review decision), shows which branches are behind the base, and lists the slices that can now start. Repeat `rp start` for those from the updated base.
+`rp sync` fetches, marks merged and closed slices, records the review decision, runs `rp feedback`, prints `rp order`, and lists slices that are behind the base. It does not rebase and it does not edit pull requests. `rp order` is the merge order: parents first, then the plan's order. A row marked `REGENERATE` must rebuild its lockfile after the slice ahead of it lands. For a slice that is behind, run `rp rebase <id>`, then `rp done <id>`. A parent that has merged is no longer a stack base: `rp start` cuts the child from the updated base. Then `rp refresh` so the sibling tables show who merged.
+
+If the repository uses a merge queue (GitHub's merge queue, Mergify, or Aviator MergeQueue), queue slices in the order `rp order` prints. The queue retests each slice against the base plus whatever is ahead of it. It will not regenerate a lockfile. This skill does not enqueue, merge, or approve.
 
 ## Hand back
 
-Run `rp status`. For each slice, report the branch, the base, whether it stacks, the verify result, the logic/test line counts, the PR link if published, and the out-of-scope list. Point at a diff that fails a rule above instead of opening it. Remove finished worktrees with `git worktree remove <dir>` when the user is done.
+Run `rp status` and `rp handoff`. For each slice, report the branch, the base, whether it stacks, the verify result, the logic/test line counts, the PR link if published, the review decision, and the out-of-scope list. Point at a diff that fails a rule above instead of opening it. Remove finished worktrees with `git worktree remove <dir>` when the user is done.
